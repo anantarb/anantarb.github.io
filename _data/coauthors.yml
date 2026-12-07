@@ -49,3 +49,11 @@
 "artemov":
   - firstname: ["Alexey"]
     url: https://artonson.github.io
+
+"golyanik":
+  - firstname: ["Vladislav", "V."]
+    url: https://people.mpi-inf.mpg.de/~golyanik/
+
+"shiohara":
+  - firstname: ["Kaede", "K."]
+    url: https://mapooon.github.io
