@@ -675,14 +675,18 @@
             // ClipPlayer (temperature mixer): clips carry their own speech. DelayedPlayer (latency): face lags the speech.
             const BASE = '../evatalk/';
             const players = [];
-            // latency widget only: the speech plays from its own audio element and the face (muted) starts `delay` s later.
-            // The face is lined up once when it starts and when the latency is changed (setDelay); never while playing.
+            // latency widget only: the speech plays from its own audio element and the face (muted) runs `delay` s behind it.
+            // The face starts only once the speech clock is actually moving (audio output takes a moment to start), then
+            // follows that clock through small playback-rate changes; it seeks only when the latency is changed or on a stall.
             class DelayedPlayer {
                 constructor(root, audioSrc, clipSrc, delay) {
                     this.root = root; this.v = root.querySelector('.stage video'); this.v.muted = true;
                     this.v.src = clipSrc; this.v.poster = clipSrc.replace('.mp4', '.jpg');
                     this.a = new Audio(audioSrc); this.a.preload = 'auto'; this.delay = delay;
                     this.playing = false; this.btn = root.querySelector('.play');
+                    this.seekLag = 0.08;
+                    this.v.addEventListener('seeking', () => { this.seekAt = performance.now(); });
+                    this.v.addEventListener('seeked', () => { if (this.seekAt) this.seekLag = Math.min(0.3, 0.5 * this.seekLag + 0.5 * (performance.now() - this.seekAt) / 1000); });
                     this.a.addEventListener('ended', () => { this.endedAt = performance.now(); });
                     this.btn.addEventListener('click', () => this.playing ? this.pause() : this.play());
                     players.push(this);
@@ -700,21 +704,32 @@
                     this.endedAt = null; this.playing = true; this.setBtn();
                     await Promise.all([this.ready(this.a), this.ready(this.v)]);
                     if (!this.playing) return;
-                    this.a.play().catch(() => {}); this.align(); this.tick();
+                    this.v.pause(); this.started = false; this.a0 = this.a.currentTime;
+                    this.a.play().catch(() => {}); this.tick();
                 }
-                pause() { this.playing = false; this.setBtn(); this.a.pause(); this.v.pause(); }
+                pause() { this.playing = false; this.setBtn(); this.a.pause(); this.v.pause(); this.v.playbackRate = 1; }
                 stop() { this.pause(); this.a.currentTime = 0; this.endedAt = null; this.v.currentTime = 0; }
-                align() {                         // one seek: face to (speech time - delay), playing if that is >= 0
+                align() {
                     const t = this.clock() - this.delay;
+                    this.v.playbackRate = 1;
                     if (t < 0) { this.v.pause(); this.v.currentTime = 0; this.waiting = true; }
-                    else { this.waiting = false; this.v.currentTime = Math.min(t, (this.v.duration || 1e9) - 0.05); if (this.playing) this.v.play().catch(() => {}); }
+                    else { this.waiting = false; this.v.currentTime = Math.min(t + this.seekLag, (this.v.duration || 1e9) - 0.05); this.v.play().catch(() => {}); }
                 }
-                setDelay(d) { this.delay = d; if (this.playing) this.align(); }
-                tick() {                          // only starts the face when its delay has passed and stops at the end
+                setDelay(d) { this.delay = d; if (this.playing && this.started) this.align(); }
+                tick() {
                     if (!this.playing) return;
-                    const t = this.clock() - this.delay;
-                    if (this.waiting && t >= 0) { this.waiting = false; this.v.currentTime = 0; this.v.play().catch(() => {}); }
-                    if (this.v.ended || (this.v.duration && t >= this.v.duration)) { this.v.pause(); if (this.a.ended) { this.stop(); return; } }
+                    if (!this.started) {
+                        if (this.a.currentTime > this.a0 || this.a.ended) { this.started = true; this.align(); }
+                    } else {
+                        const t = this.clock() - this.delay;
+                        if (this.waiting) { if (t >= 0) { this.waiting = false; this.v.currentTime = 0; this.v.play().catch(() => {}); } }
+                        else if (!this.v.paused && !this.v.seeking) {
+                            const drift = this.v.currentTime - t;
+                            if (Math.abs(drift) > 0.25) this.align();
+                            else this.v.playbackRate = Math.abs(drift) < 0.02 ? 1 : 1 - Math.max(-0.25, Math.min(0.1, 3 * drift));
+                        }
+                        if (this.v.ended || (this.v.duration && t >= this.v.duration)) { this.v.pause(); if (this.a.ended) { this.stop(); return; } }
+                    }
                     requestAnimationFrame(() => this.tick());
                 }
             }
@@ -807,7 +822,7 @@
                 return af.play().then(afLabel);
             }
             function afToggle() {
-                if (!af.paused && !af.muted) { af.muted = true; afLabel(); return; }      // playing with sound -> mute
+                if (!af.paused && !af.muted) { af.muted = true; afLabel(); return; }
                 afSound(true).catch(() => { af.muted = true; afLabel(); });
             }
             afBtn.addEventListener('click', afToggle);
@@ -872,8 +887,8 @@
                     ltag.textContent = d === 0 ? 'No delay' : 'Face delayed by ' + d.toFixed(2) + ' s';
                     lt.querySelectorAll('.presets button').forEach(b => b.classList.toggle('active', Math.abs(+b.dataset.v - d) < 0.005));
                 };
-                rng.addEventListener('input', () => setLat(+rng.value, false));   // label while dragging
-                rng.addEventListener('change', () => setLat(+rng.value));         // face shifts once on release
+                rng.addEventListener('input', () => setLat(+rng.value, false));
+                rng.addEventListener('change', () => setLat(+rng.value));
                 lt.querySelectorAll('.presets button').forEach(b => b.addEventListener('click', () => setLat(+b.dataset.v)));
             }).catch(e => console.error('interactive.json', e));
 
